@@ -36,11 +36,13 @@ environment.systemPackages = with pkgs.brewCasks; [
 ];
 ```
 
-The scheduled updater cross-checks the official Homebrew cask and Google's
-fully rolled-out Apple Silicon Stable release. When the DMG changes, a macOS
-runner mounts it and verifies its Google Team ID, bundle ID, version, and
-Developer ID signature before publishing the new SRI hash. HTTP validators
-avoid downloading the unchanged DMG on routine checks.
+The scheduled updater checks the official Homebrew cask and Google's fully
+rolled-out Apple Silicon Stable release on Linux. Matching HTTP validators
+finish the check without a download. If the validators change, Linux compares
+the official DMG's SHA-256 with the published pin. Different bytes, a forced
+verification, or a due schedule heartbeat request a macOS runner. The macOS
+updater mounts any candidate it will publish and verifies its Google Team ID,
+bundle ID, version, and Developer ID signature.
 
 If strict verification reports the Finder metadata error described in
 [Apple QA1940](https://developer.apple.com/library/archive/qa/qa1940/_index.html),
@@ -80,6 +82,7 @@ Use the repository's locked Nix environment for validation and updates:
 ```sh
 nix develop --no-update-lock-file .#maintainer
 nix run --no-update-lock-file .#maintainer-check
+nix run --no-update-lock-file .#probe-google-chrome
 # Run from the writable repository root on Apple Silicon macOS:
 nix run --no-update-lock-file .#update-google-chrome -- --check
 ```

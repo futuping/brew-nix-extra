@@ -62,6 +62,12 @@ in
     type = "app";
     program = "${update}/bin/update-google-chrome";
   };
+  probeApp = {
+    type = "app";
+    program = "${pkgs.writeShellScript "probe-google-chrome" ''
+      exec ${update}/bin/update-google-chrome --probe
+    ''}";
+  };
   retryCiApp = {
     type = "app";
     program = "${retryCi}/bin/retry-chrome-ci";

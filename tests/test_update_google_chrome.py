@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from scripts import update_google_chrome as updater
 
@@ -73,6 +74,72 @@ class OfficialMetadataTests(unittest.TestCase):
             updater.validate_version_history(data),
             "151.0.7922.72",
         )
+
+
+class NativeVerificationProbeTests(unittest.TestCase):
+    def source_for(self, artifact: Path) -> updater.Source:
+        return updater.Source(
+            version="158.0.8127.108",
+            url=updater.CHROME_URL,
+            hash=updater.sha256_sri(artifact),
+            etag="pinned-etag",
+            lastModified="Tue, 01 Dec 2026 19:58:34 GMT",
+            size=artifact.stat().st_size,
+        )
+
+    def test_unchanged_validators_need_no_download(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            artifact = Path(temporary) / "pinned.dmg"
+            artifact.write_bytes(b"previously verified DMG")
+            current = self.source_for(artifact)
+            remote = updater.RemoteObject(current.etag, current.lastModified, current.size)
+            with (
+                patch.object(updater, "fetch_release_state", return_value=(
+                    current, current.version, current.version, remote
+                )),
+                patch.object(updater, "download_dmg") as download,
+            ):
+                self.assertFalse(updater.needs_native_verification(Path("source.json")))
+            download.assert_not_called()
+
+    def test_cdn_timestamp_change_compares_the_complete_dmg_before_requesting_macos(self):
+        original = b"previously verified DMG"
+        with tempfile.TemporaryDirectory() as temporary:
+            artifact = Path(temporary) / "pinned.dmg"
+            artifact.write_bytes(original)
+            current = self.source_for(artifact)
+            remote = updater.RemoteObject(current.etag, "Fri, 04 Dec 2026 18:09:56 GMT", current.size)
+            for data, expected in ((original, False), (b"different Chrome image!", True)):
+                with (
+                    self.subTest(needs_native=expected),
+                    patch.object(updater, "fetch_release_state", return_value=(
+                        current, current.version, current.version, remote
+                    )),
+                    patch.object(updater, "download_dmg", side_effect=lambda path, _: path.write_bytes(data)),
+                    patch.object(updater, "inspect_dmg") as inspect,
+                    patch.object(updater, "write_source") as write,
+                ):
+                    self.assertEqual(updater.needs_native_verification(Path("source.json")), expected)
+                    inspect.assert_not_called()
+                    write.assert_not_called()
+
+    def test_native_updater_does_not_rewrite_pin_for_same_dmg(self):
+        artifact_bytes = b"previously verified DMG"
+        with tempfile.TemporaryDirectory() as temporary:
+            artifact = Path(temporary) / "pinned.dmg"
+            artifact.write_bytes(artifact_bytes)
+            current = self.source_for(artifact)
+            remote = updater.RemoteObject(current.etag, "Fri, 04 Dec 2026 18:09:56 GMT", current.size)
+            with (
+                patch.object(updater, "fetch_release_state", return_value=(
+                    current, current.version, current.version, remote
+                )),
+                patch.object(updater, "download_dmg", side_effect=lambda path, _: path.write_bytes(artifact_bytes)),
+                patch.object(updater, "inspect_dmg", return_value=current.version),
+                patch.object(updater, "write_source") as write,
+            ):
+                self.assertFalse(updater.update_source(Path("source.json"), check=False))
+                write.assert_not_called()
 
 
 class CandidateSelectionTests(unittest.TestCase):

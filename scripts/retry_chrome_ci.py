@@ -252,6 +252,39 @@ def classify_job(
     return ""
 
 
+def update_job_from_attempt(response: dict, run_id: int, attempt: int) -> dict | None:
+    if not isinstance(response, dict) or not isinstance(response.get("jobs"), list):
+        raise RetryError("GitHub returned an invalid jobs response")
+    jobs = response["jobs"]
+    if response.get("total_count") != len(jobs) or len(jobs) not in (1, 2):
+        return None
+    by_name = {}
+    for job in jobs:
+        if not isinstance(job, dict):
+            raise RetryError("GitHub returned an invalid workflow job")
+        name = job.get("name")
+        if name not in ("probe", "update") or name in by_name:
+            return None
+        by_name[name] = job
+    update = by_name.get("update")
+    if update is None:
+        return None
+    # Older attempts only have the update job. For the current workflow the
+    # rerun endpoint must never retry a failed metadata probe alongside it.
+    probe = by_name.get("probe")
+    if probe is not None and (
+        type(probe.get("id")) is not int
+        or probe["id"] < 1
+        or probe["id"] == update.get("id")
+        or probe.get("run_id") != run_id
+        or probe.get("run_attempt") != attempt
+        or probe.get("status") != "completed"
+        or probe.get("conclusion") != "success"
+    ):
+        return None
+    return update
+
+
 def retry_run(
     client: GitHubClient, repository: str, run_id: int, attempt: int, *, apply: bool = False
 ) -> dict:
@@ -265,12 +298,11 @@ def retry_run(
     decision = {"run_id": run_id, "attempt": attempt, "retry": False, "applied": False}
     if rejection:
         return {**decision, "reason": rejection}
-    jobs = client.get_json(f"{path}/attempts/{attempt}/jobs?per_page=100")
-    if not isinstance(jobs, dict) or not isinstance(jobs.get("jobs"), list):
-        raise RetryError("GitHub returned an invalid jobs response")
-    if jobs.get("total_count") != 1 or len(jobs.get("jobs", [])) != 1:
-        return {**decision, "reason": "expected exactly one update job"}
-    reason = classify_job(client, repository, run_id, attempt, jobs["jobs"][0])
+    response = client.get_json(f"{path}/attempts/{attempt}/jobs?per_page=100")
+    job = update_job_from_attempt(response, run_id, attempt)
+    if job is None:
+        return {**decision, "reason": "unexpected or failed Chrome updater job inventory"}
+    reason = classify_job(client, repository, run_id, attempt, job)
     if not reason:
         return {**decision, "reason": "failure is outside the infrastructure allowlist"}
     if apply:

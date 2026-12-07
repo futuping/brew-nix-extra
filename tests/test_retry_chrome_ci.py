@@ -82,7 +82,7 @@ CAPACITY_ANNOTATIONS = [
 
 
 class RetryDecisionTests(unittest.TestCase):
-    def make_client(self, *, capacity=False, run=None, job=None, refreshed=None):
+    def make_client(self, *, capacity=False, run=None, job=None, refreshed=None, probe=None):
         client = Mock()
         initial = run_fixture() if run is None else run
         selected_job = job_fixture(capacity) if job is None else job
@@ -96,7 +96,8 @@ class RetryDecisionTests(unittest.TestCase):
                     return copy.deepcopy(refreshed)
                 return copy.deepcopy(initial)
             if path == RUN_PATH + "/attempts/1/jobs?per_page=100":
-                return {"total_count": 1, "jobs": [copy.deepcopy(selected_job)]}
+                jobs = [selected_job] if probe is None else [probe, selected_job]
+                return {"total_count": len(jobs), "jobs": copy.deepcopy(jobs)}
             if path == BASE + "/check-runs/12345/annotations?per_page=100":
                 return copy.deepcopy(CAPACITY_ANNOTATIONS)
             self.fail(f"Unexpected API read: {path}")
@@ -124,6 +125,26 @@ class RetryDecisionTests(unittest.TestCase):
         self.assertTrue(result["applied"])
         client.rerun_failed_jobs.assert_called_once_with(RUN_PATH + "/rerun-failed-jobs")
         client.get_log.assert_not_called()
+
+    def test_capacity_retry_requires_the_probe_to_have_passed(self):
+        probe = {
+            "id": 123,
+            "name": "probe",
+            "run_id": RUN_ID,
+            "run_attempt": 1,
+            "status": "completed",
+            "conclusion": "success",
+        }
+        client = self.make_client(capacity=True, probe=probe)
+        self.assertTrue(self.decide(client, apply=True)["applied"])
+        client.rerun_failed_jobs.assert_called_once_with(RUN_PATH + "/rerun-failed-jobs")
+
+        for changes in ({"conclusion": "failure"}, {"run_attempt": 2}, {"name": "other"}):
+            with self.subTest(changes=changes):
+                changed_probe = {**probe, **changes}
+                client = self.make_client(capacity=True, probe=changed_probe)
+                self.assertFalse(self.decide(client, apply=True)["retry"])
+                client.rerun_failed_jobs.assert_not_called()
 
     def test_rejects_untrusted_workflow_sources(self):
         for field, value in (

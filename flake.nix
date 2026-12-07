@@ -93,11 +93,13 @@
       apps =
         forAllSystems (system: {
           maintainer-check = (maintainerFor system).checkApp;
+          probe-google-chrome = (maintainerFor system).probeApp;
           retry-chrome-ci = (maintainerFor system).retryCiApp;
         })
         // {
           aarch64-darwin = {
             maintainer-check = (maintainerFor "aarch64-darwin").checkApp;
+            probe-google-chrome = (maintainerFor "aarch64-darwin").probeApp;
             retry-chrome-ci = (maintainerFor "aarch64-darwin").retryCiApp;
             update-google-chrome = (maintainerFor "aarch64-darwin").updateApp;
           };

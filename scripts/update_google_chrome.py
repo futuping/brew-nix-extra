@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -458,24 +458,51 @@ def write_source(path: Path, source: Source) -> None:
         raise
 
 
-def update_source(path: Path, check: bool, force: bool = False) -> bool:
+def fetch_release_state(
+    path: Path, *, diagnostics: TextIO | None = None
+) -> tuple[Source, str, str, RemoteObject]:
     current = load_source(path)
     homebrew_version = fetch_homebrew_version()
     google_version = fetch_google_version()
     remote = fetch_remote_object()
-
     print(
         "Chrome versions: "
         f"pinned={current.version}, Homebrew={homebrew_version}, "
-        f"Google fully rolled out={google_version}"
+        f"Google fully rolled out={google_version}",
+        file=diagnostics,
     )
+    return current, homebrew_version, google_version, remote
 
-    if (
-        not force
-        and current.etag == remote.etag
+
+def validators_match(current: Source, remote: RemoteObject) -> bool:
+    return (
+        current.etag == remote.etag
         and current.lastModified == remote.last_modified
         and current.size == remote.size
-    ):
+    )
+
+
+def needs_native_verification(path: Path) -> bool:
+    current, _, _, remote = fetch_release_state(path, diagnostics=sys.stderr)
+    if validators_match(current, remote):
+        print("Chrome DMG validators match the published source pin", file=sys.stderr)
+        return False
+    # A CDN refresh can change the validators while preserving every byte.
+    # Compare the full file with the hash previously verified on macOS.
+    with tempfile.TemporaryDirectory(prefix="chrome-probe.") as temporary:
+        dmg_path = Path(temporary) / "googlechrome.dmg"
+        download_dmg(dmg_path, remote)
+        digest = sha256_sri(dmg_path)
+    if digest == current.hash:
+        print("Chrome DMG SHA-256 matches the published source pin", file=sys.stderr)
+        return False
+    print("Chrome DMG bytes changed. Native verification is required.", file=sys.stderr)
+    return True
+
+
+def update_source(path: Path, check: bool, force: bool = False) -> bool:
+    current, homebrew_version, google_version, remote = fetch_release_state(path)
+    if not force and validators_match(current, remote):
         if current.version == google_version:
             print(f"Google Chrome {current.version} is already current")
         else:
@@ -499,7 +526,7 @@ def update_source(path: Path, check: bool, force: bool = False) -> bool:
         digest,
         remote,
     )
-    if candidate == current:
+    if (candidate.version, candidate.hash) == (current.version, current.hash):
         print(f"Google Chrome {current.version} source is already current")
         return False
 
@@ -519,6 +546,11 @@ def update_source(path: Path, check: bool, force: bool = False) -> bool:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--probe",
+        action="store_true",
+        help="print whether the pinned DMG needs native verification without writing",
+    )
+    parser.add_argument(
         "--source",
         type=Path,
         default=DEFAULT_SOURCE_PATH,
@@ -535,8 +567,13 @@ def main() -> int:
         help="download and verify the DMG even when HTTP validators are unchanged",
     )
     arguments = parser.parse_args()
+    if arguments.probe and (arguments.check or arguments.force):
+        parser.error("--probe cannot be combined with --check or --force")
 
     try:
+        if arguments.probe:
+            print("true" if needs_native_verification(arguments.source.resolve()) else "false")
+            return 0
         changed = update_source(
             arguments.source.resolve(),
             arguments.check,

@@ -18,8 +18,45 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  update:
+  probe:
     if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      needs_native: ${{ steps.probe.outputs.needs_native }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          persist-credentials: false
+
+      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+
+      - name: Check whether macOS verification is needed
+        id: probe
+        shell: bash
+        env:
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          last_commit_epoch="$(git log -1 --format=%ct)"
+          now_epoch="$(date +%s)"
+          if [[ "$FORCE" == true ]] || (( now_epoch - last_commit_epoch >= 30 * 24 * 60 * 60 )); then
+            needs_native=true
+          else
+            needs_native="$(nix run --no-update-lock-file .#probe-google-chrome)"
+          fi
+          case "$needs_native" in
+            true|false) printf 'needs_native=%s\n' "$needs_native" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Invalid result from Chrome probe" >&2; exit 1 ;;
+          esac
+
+  update:
+    needs: probe
+    if: ${{ github.ref == 'refs/heads/main' && needs.probe.outputs.needs_native == 'true' }}
     runs-on: macos-15
     timeout-minutes: 20
 
